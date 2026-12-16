@@ -46,6 +46,7 @@
   #tbl th { cursor:pointer; position:sticky; top:0; background:var(--surface); font-weight:600; }
   .tblwrap { max-height:420px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
   .city span { position:relative; left:-50%; display:inline-block; transform:translateY(-50%); white-space:nowrap; font-size:11.5px; font-weight:600; color:#1f2328; text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff; }
+  .city.sub-d span { font-size:16px; }
   #map { background:#ffffff; }
   path.leaflet-interactive:focus { outline:none; }
   @media (max-width: 860px) { main { grid-template-columns:1fr; } aside { height:auto; border-left:0; border-top:1px solid var(--line);} #map { height:62vh; } }
@@ -61,6 +62,7 @@
     <button id="b-house" aria-pressed="true">MO House (163)</button>
     <button id="b-senate" aria-pressed="false">MO Senate (34)</button>
     <button id="b-school" aria-pressed="false">School districts (516)</button>
+    <button id="b-kcps" aria-pressed="false">KCPS subdistricts (5)</button>
   </div>
   <label class="sel">Show
     <select id="metric"></select>
@@ -100,7 +102,7 @@ const BINS = [ // [min, max, color, label]; sequential blue, light = low
 ];
 const LADDER_LABEL = {"Prospect":"Prospect","Supporter":"Supporter","Leader":"Leader","Core Leader":"Core Leader","Not a prospect":"Not a prospect","Not set":"No type set"};
 const PREC_LABEL = {verified:"Verified from street address", zip_estimate:"Estimated from ZIP code", reported:"District the person told us", other:"Other (stale or manual)"};
-const VIEWS = { state:[[35.99,-95.77],[40.61,-89.1]], kc:[[38.82,-94.75],[39.33,-94.30]], stl:[[38.45,-90.65],[38.90,-90.12]] };
+const VIEWS = { state:[[35.99,-95.77],[40.61,-89.1]], kc:[[38.82,-94.75],[39.33,-94.30]], stl:[[38.45,-90.65],[38.90,-90.12]], kcps:[[38.97,-94.64],[39.16,-94.42]] };
 
 const HIDDEN = "#d5d9de";
 const EVENT_LABEL = {"0":"None","1":"1 event","2-3":"2–3 events","4+":"4 or more events"};
@@ -108,11 +110,12 @@ const LEVELS = {
   house:  { name: d => "House District " + d,  file: "house",  weight: 0.8, noun: "House districts" },
   senate: { name: d => "Senate District " + d, file: "senate", weight: 1.4, noun: "Senate districts" },
   school: { name: d => schoolNames[d], file: "school", weight: 0.6, noun: "school districts" },
+  kcps:   { name: d => "KCPS subdistrict " + d, file: "kcps", weight: 1.6, noun: "KCPS board subdistricts" },
 };
 const schoolNames = {};
-let counts, geo = {}, chamber = "house", metric = "total", layer, selected = null;
+let counts, geo = {}, chamber = "house", metric = "total", layer, names, selected = null;
 const map = L.map("map", { zoomSnap: 0.25 });
-map.attributionControl.addAttribution("Boundaries: US Census TIGERweb (2022 Missouri maps)");
+map.attributionControl.addAttribution("Boundaries: US Census TIGERweb (2022 Missouri maps); KCPS subdistricts: KCPS-CM2 file, Oct 2024");
 map.createPane("labels"); map.getPane("labels").style.zIndex = 650; map.getPane("labels").style.pointerEvents = "none";
 const CITIES = [["Kansas City",39.0997,-94.5786],["St. Louis",38.627,-90.1994],["Springfield",37.209,-93.2923],["Columbia",38.9517,-92.3341],["Jefferson City",38.5767,-92.1735],["St. Joseph",39.7675,-94.8467],["Joplin",37.0842,-94.5133],["Cape Girardeau",37.3059,-89.5181],["Kirksville",40.1948,-92.5833],["Poplar Bluff",36.757,-90.3929],["St. Charles",38.7881,-90.4974]];
 CITIES.forEach(([n,lat,lng]) => L.marker([lat,lng], { pane:"labels", interactive:false, icon: L.divIcon({ className:"city", html:`<span>${n}</span>`, iconSize:null }) }).addTo(map));
@@ -165,6 +168,8 @@ function metricLabel() {
 }
 function draw() {
   if (layer) layer.remove();
+  if (names) names.remove();
+  names = null;
   layer = L.geoJSON(geo[chamber], {
     style,
     onEachFeature: (f, l) => {
@@ -175,6 +180,9 @@ function draw() {
       l.on("click", () => { selected = d; layer.eachLayer(x => layer.resetStyle(x)); l.setStyle({ weight: 3, color: "#1f2328" }); show(d); });
     }
   }).addTo(map);
+  if (chamber === "kcps") {   // only five, so write each name on the map
+    names = L.layerGroup(layer.getLayers().map(l => L.marker(l.getCenter(), { pane:"labels", interactive:false, icon: L.divIcon({ className:"city sub-d", html:`<span>${esc(l.feature.properties.d)}</span>`, iconSize:null }) }))).addTo(map);
+  }
   legend(); table();
 }
 function show(d) { document.getElementById("detail").innerHTML = detailHTML(d); }
@@ -190,6 +198,8 @@ function legend() {
     bins.map(b => `<div class="row"><span class="sw" style="background:${b[2]}"></span>${b[3]}</div>`).join("");
   const where = chamber === "school"
     ? `${n.toLocaleString()} contacts have a school district. We use the district they live in when we know it. Otherwise we use the district they told us, which can be where their children go to school. Charter and private schools, and names we couldn't match, are left out. Where a K-8 district sits inside a high school district, contacts count in the K-8 district. `
+    : chamber === "kcps"
+    ? `${n.toLocaleString()} contacts are placed in a Kansas City Public Schools board subdistrict by where they live. Most KCPS ZIP codes cross subdistricts, so contacts with only a ZIP code are usually left out. `
     : `${n.toLocaleString()} contacts have a ${chamber === "house" ? "House" : "Senate"} district. Contacts with only a ZIP code count when the whole ZIP is inside one district, so more contacts have a Senate district than a House district. `;
   document.getElementById("note").innerHTML = where +
     `Contacts with no usable location are not shown, so a district with no contacts here may still have some we can't place. ` +
@@ -217,6 +227,7 @@ function table() {
   });
 }
 function setChamber(c) {
+  if (c === "kcps" && chamber !== "kcps") map.fitBounds(VIEWS.kcps);
   chamber = c; selected = null; clearDetail();
   for (const k in LEVELS) document.getElementById("b-" + k).setAttribute("aria-pressed", c === k);
   draw();
@@ -226,8 +237,9 @@ Promise.all([
   fetch("data/house.geojson").then(r => r.json()),
   fetch("data/senate.geojson").then(r => r.json()),
   fetch("data/school.geojson").then(r => r.json()),
-]).then(([c, h, s, sc]) => {
-  counts = c; geo.house = h; geo.senate = s; geo.school = sc;
+  fetch("data/kcps.geojson").then(r => r.json()),
+]).then(([c, h, s, sc, kc]) => {
+  counts = c; geo.house = h; geo.senate = s; geo.school = sc; geo.kcps = kc;
   sc.features.forEach(f => schoolNames[f.properties.d] = f.properties.n);
   document.getElementById("asof").textContent = "Data as of " + c.generated + ".";
   const sel = document.getElementById("metric");

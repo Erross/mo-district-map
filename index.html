@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Contacts by Missouri legislative district</title>
+<title>Contacts by Missouri district</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <style>
   :root { --ink:#1f2328; --ink2:#59636e; --line:#d8dee4; --surface:#ffffff; --panel:#f6f8fa; --accent:#1757ac; }
@@ -21,8 +21,8 @@
   select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); }
   .zoom button { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--surface); cursor:pointer; }
   main { display:grid; grid-template-columns: 1fr 320px; min-height:640px; }
-  #map { height: calc(100vh - 170px); min-height:560px; }
-  aside { border-left:1px solid var(--line); padding:14px 16px; overflow:auto; height: calc(100vh - 170px); min-height:560px; background:var(--panel); }
+  #map { height: calc(100vh - 220px); min-height:560px; }
+  aside { border-left:1px solid var(--line); padding:14px 16px; overflow:auto; height: calc(100vh - 220px); min-height:560px; background:var(--panel); }
   aside h2 { font-size:15px; margin:0 0 8px; }
   .legend { margin-bottom:16px; }
   .legend .row { display:flex; align-items:center; gap:8px; margin:3px 0; }
@@ -36,6 +36,10 @@
   .muted { color:var(--ink2); }
   .note { font-size:12.5px; color:var(--ink2); margin-top:14px; }
   .leaflet-tooltip.dt { padding:8px 10px; border-radius:8px; font:13px/1.4 system-ui,sans-serif; }
+  .tiles { display:flex; flex-wrap:wrap; gap:8px 32px; padding:10px 20px; border-bottom:1px solid var(--line); }
+  .tiles b { font-size:20px; margin-right:6px; } .tiles span { color:var(--ink2); }
+  .tblctl { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:8px; }
+  .tblctl input[type=search] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; }
   .bar { display:inline-block; height:8px; background:var(--accent); border-radius:2px; vertical-align:middle; }
   details { margin:0 20px 24px; }
   details summary { cursor:pointer; padding:12px 0; font-weight:600; }
@@ -49,13 +53,14 @@
 </head>
 <body>
 <header>
-  <h1>Contacts by Missouri legislative district</h1>
-  <p class="sub">Each district is shaded by how many contacts live in it: <strong>light means few, dark means many</strong>. Hover or tap a district for the breakdown by contact type. Counts are aggregate only, and any count from 1 to 4 is shown as "&lt;5". <span id="asof"></span></p>
+  <h1>Contacts by Missouri district</h1>
+  <p class="sub">Each district is shaded by how many contacts it has: <strong>light means few, dark means many</strong>. Click a district to see contact types and how many events people have attended. Counts are aggregate only, and any count from 1 to 4 is shown as "&lt;5". <span id="asof"></span></p>
 </header>
 <div class="controls">
   <div class="seg" role="group" aria-label="Chamber">
     <button id="b-house" aria-pressed="true">MO House (163)</button>
     <button id="b-senate" aria-pressed="false">MO Senate (34)</button>
+    <button id="b-school" aria-pressed="false">School districts (516)</button>
   </div>
   <label class="sel">Show
     <select id="metric"></select>
@@ -66,6 +71,7 @@
     <button data-z="stl">St. Louis</button>
   </span>
 </div>
+<div class="tiles" id="tiles"></div>
 <main>
   <div id="map" role="img" aria-label="Map of Missouri districts shaded by contact count"></div>
   <aside>
@@ -74,8 +80,10 @@
     <div class="note" id="note"></div>
   </aside>
 </main>
-<details>
+<details open>
   <summary>Table of all districts</summary>
+  <div class="tblctl"><input id="q" type="search" placeholder="Find a district" aria-label="Find a district">
+    <label><input id="gaps" type="checkbox"> Only districts with no contacts</label> <span id="tcount" class="muted"></span></div>
   <div class="tblwrap"><table id="tbl"></table></div>
 </details>
 
@@ -91,9 +99,17 @@ const BINS = [ // [min, max, color, label]; sequential blue, light = low
   [100, Infinity, "#0e3d7e", "100+"],
 ];
 const LADDER_LABEL = {"Prospect":"Prospect","Supporter":"Supporter","Leader":"Leader","Core Leader":"Core Leader","Not a prospect":"Not a prospect","Not set":"No type set"};
-const PREC_LABEL = {verified:"Verified from street address", zip_estimate:"Estimated from ZIP code", other:"Other (stale or manual)"};
+const PREC_LABEL = {verified:"Verified from street address", zip_estimate:"Estimated from ZIP code", reported:"District the person told us", other:"Other (stale or manual)"};
 const VIEWS = { state:[[35.99,-95.77],[40.61,-89.1]], kc:[[38.82,-94.75],[39.33,-94.30]], stl:[[38.45,-90.65],[38.90,-90.12]] };
 
+const HIDDEN = "#d5d9de";
+const EVENT_LABEL = {"0":"None","1":"1 event","2-3":"2–3 events","4+":"4 or more events"};
+const LEVELS = {
+  house:  { name: d => "House District " + d,  file: "house",  weight: 0.8, noun: "House districts" },
+  senate: { name: d => "Senate District " + d, file: "senate", weight: 1.4, noun: "Senate districts" },
+  school: { name: d => schoolNames[d], file: "school", weight: 0.6, noun: "school districts" },
+};
+const schoolNames = {};
 let counts, geo = {}, chamber = "house", metric = "total", layer, selected = null;
 const map = L.map("map", { zoomSnap: 0.25 });
 map.attributionControl.addAttribution("Boundaries: US Census TIGERweb (2022 Missouri maps)");
@@ -102,7 +118,9 @@ const CITIES = [["Kansas City",39.0997,-94.5786],["St. Louis",38.627,-90.1994],[
 CITIES.forEach(([n,lat,lng]) => L.marker([lat,lng], { pane:"labels", interactive:false, icon: L.divIcon({ className:"city", html:`<span>${n}</span>`, iconSize:null }) }).addTo(map));
 map.fitBounds(VIEWS.state);
 
-const fmt = v => v === null ? "<5" : v === undefined ? "–" : v.toLocaleString();
+const low = v => v === null ? 1 : v === "hidden" ? -1 : typeof v === "string" ? parseInt(v) : v;
+const fmt = v => v === null ? "<5" : v === "hidden" ? "hidden" : typeof v === "string" ? v.replace("-", "–") : v.toLocaleString();
+const esc = t => String(t).replace(/[&<>"]/g, ch => "&#" + ch.charCodeAt(0) + ";");
 function valueOf(d) {
   const c = counts[chamber][d];
   if (!c) return 0;
@@ -111,35 +129,36 @@ function valueOf(d) {
   return c[g][k];
 }
 function color(v) {
-  if (v === null) return BINS[1][2];
-  for (const b of BINS) if (v >= b[0] && v <= b[1]) return b[2];
-  return BINS[0][2];
+  if (v === "hidden") return HIDDEN;
+  const n = low(v);
+  return BINS.find(b => n >= b[0] && n <= b[1])[2];
 }
 function style(f) {
   const v = valueOf(f.properties.d);
-  return { fillColor: color(v), fillOpacity: 0.88, color: "#ffffff", weight: chamber === "house" ? 0.8 : 1.4, opacity: 1 };
+  return { fillColor: color(v), fillOpacity: 0.88, color: "#b8c1cb", weight: LEVELS[chamber].weight, opacity: 1 };
 }
 function breakdownRows(c, group, labels) {
-  const keys = group === "ladder" ? counts.ladder : counts.precision;
-  const max = Math.max(1, ...keys.map(k => c[group][k] || 0));
+  const keys = counts[group].filter(k => group !== "precision" || c[group][k] !== 0);
+  const max = Math.max(1, ...keys.map(k => low(c[group][k])));
   return keys.map(k => {
     const v = c[group][k];
-    const w = v ? Math.round(70 * v / max) : 0;
-    return `<tr><td>${labels[k]}</td><td class="n">${fmt(v)}</td><td style="width:76px"><span class="bar" style="width:${w}px"></span></td></tr>`;
+    const w = Math.max(0, Math.round(70 * low(v) / max));
+    return `<tr><td>${labels[k]}</td><td class="n">${esc(fmt(v))}</td><td style="width:76px"><span class="bar" style="width:${w}px"></span></td></tr>`;
   }).join("");
 }
 function detailHTML(d) {
   const c = counts[chamber][d];
-  const name = (chamber === "house" ? "House District " : "Senate District ") + d;
-  return `<h3>${name}</h3><div class="big">${fmt(c.total)}</div><div class="muted" style="margin-bottom:8px">contacts</div>
-    <table><tr><th colspan="3" class="muted">By contact type (leader ladder)</th></tr>${breakdownRows(c, "ladder", LADDER_LABEL)}</table>
+  const name = esc(LEVELS[chamber].name(d));
+  return `<h3>${name}</h3><div class="big">${esc(fmt(c.total))}</div><div class="muted" style="margin-bottom:8px">contacts</div>
+    <table><tr><th colspan="3" class="muted">Events attended</th></tr>${breakdownRows(c, "events", EVENT_LABEL)}</table>
+    <table style="margin-top:10px"><tr><th colspan="3" class="muted">By contact type (leader ladder)</th></tr>${breakdownRows(c, "ladder", LADDER_LABEL)}</table>
     <table style="margin-top:10px"><tr><th colspan="3" class="muted">How the district was found</th></tr>${breakdownRows(c, "precision", PREC_LABEL)}</table>`;
 }
 function tooltipHTML(d) {
   const c = counts[chamber][d];
-  const name = (chamber === "house" ? "House " : "Senate ") + d;
-  const shown = metric === "total" ? "" : `<br>${metricLabel()}: <b>${fmt(valueOf(d))}</b>`;
-  return `<b>${name}</b>: ${fmt(c.total)} contacts${shown}<br><span class="muted">Click for the full breakdown</span>`;
+  const name = esc(LEVELS[chamber].name(d));
+  const shown = metric === "total" ? "" : `<br>${metricLabel()}: <b>${esc(fmt(valueOf(d)))}</b>`;
+  return `<b>${name}</b>: ${esc(fmt(c.total))} contacts${shown}<br><span class="muted">Click for the full breakdown</span>`;
 }
 function metricLabel() {
   return document.querySelector(`#metric option[value="${CSS.escape(metric)}"]`).textContent;
@@ -151,7 +170,7 @@ function draw() {
     onEachFeature: (f, l) => {
       const d = f.properties.d;
       l.bindTooltip(() => tooltipHTML(d), { sticky: true, className: "dt" });
-      l.on("mouseover", () => { l.setStyle({ weight: 3, color: "#1f2328" }); l.bringToFront(); if (!selected) show(d); });
+      l.on("mouseover", () => { l.setStyle({ weight: 3, color: "#1f2328" }); if (f.properties.k !== "unified") l.bringToFront(); if (!selected) show(d); });
       l.on("mouseout", () => { layer.resetStyle(l); if (selected === d) l.setStyle({ weight: 3, color: "#1f2328" }); if (!selected) clearDetail(); });
       l.on("click", () => { selected = d; layer.eachLayer(x => layer.resetStyle(x)); l.setStyle({ weight: 3, color: "#1f2328" }); show(d); });
     }
@@ -161,50 +180,66 @@ function draw() {
 function show(d) { document.getElementById("detail").innerHTML = detailHTML(d); }
 function clearDetail() { document.getElementById("detail").innerHTML = '<span class="muted">Hover or click a district to see its counts.</span>'; }
 function legend() {
-  const n = chamber === "house" ? counts.house_total : counts.senate_total;
+  const n = counts[chamber + "_total"];
+  const all = Object.values(counts[chamber]), none = all.filter(c => c.total === 0).length, few = all.filter(c => c.total === null).length;
+  document.getElementById("tiles").innerHTML = [[all.length - none, `of ${all.length} ${LEVELS[chamber].noun} have contacts`],
+    [none, "have none"], [few, "have fewer than 5"], [n.toLocaleString(), "contacts placed"]]
+    .map(t => `<div><b>${t[0]}</b><span>${t[1]}</span></div>`).join("");
+  const bins = Object.keys(counts[chamber]).some(d => valueOf(d) === "hidden") ? [...BINS, [0, 0, HIDDEN, "Hidden for privacy"]] : BINS;
   document.getElementById("legend").innerHTML = `<h2>${metricLabel()}</h2>` +
-    BINS.map(b => `<div class="row"><span class="sw" style="background:${b[2]}"></span>${b[3]}</div>`).join("");
-  document.getElementById("note").innerHTML =
-    `${n.toLocaleString()} contacts have a ${chamber === "house" ? "House" : "Senate"} district. ` +
-    `More contacts have a Senate district than a House district because Senate districts are larger, so a ZIP code more often falls entirely inside one. ` +
-    `"Verified" means the contact's street address was matched by the US Census geocoder; "estimated from ZIP" means the contact has only a ZIP code and that whole ZIP lies inside the district. ` +
-    `Contacts with no usable address, or out of state, are not shown. To protect privacy, counts of 1–4 show as "&lt;5", and where a single small count could be worked out by subtraction, one more count in that district is also shown as "&lt;5".`;
+    bins.map(b => `<div class="row"><span class="sw" style="background:${b[2]}"></span>${b[3]}</div>`).join("");
+  const where = chamber === "school"
+    ? `${n.toLocaleString()} contacts have a school district. We use the district they live in when we know it. Otherwise we use the district they told us, which can be where their children go to school. Charter and private schools, and names we couldn't match, are left out. Where a K-8 district sits inside a high school district, contacts count in the K-8 district. `
+    : `${n.toLocaleString()} contacts have a ${chamber === "house" ? "House" : "Senate"} district. Contacts with only a ZIP code count when the whole ZIP is inside one district, so more contacts have a Senate district than a House district. `;
+  document.getElementById("note").innerHTML = where +
+    `Contacts with no usable location are not shown, so a district with no contacts here may still have some we can't place. ` +
+    `"Events attended" counts events the person is marked as showing up to, not sign-ups. ` +
+    `For privacy, counts of 1–4 show as "&lt;5". Some other counts show as a range, or as "hidden", so the small ones can't be worked out.`;
 }
-let sortKey = "v", sortDir = -1;
+const COLS = [["d", "District", null], ["t", "All contacts", c => c.total],
+  ["e0", "No events", c => c.events["0"]], ["e1", "1 event", c => c.events["1"]], ["e2", "2–3 events", c => c.events["2-3"]], ["e4", "4+ events", c => c.events["4+"]],
+  ["l1", "Leader", c => c.ladder["Leader"]], ["l2", "Core Leader", c => c.ladder["Core Leader"]]];
+let sortKey = "t", sortDir = -1;
 function table() {
-  const rows = Object.keys(counts[chamber]).map(d => ({ d: +d, v: valueOf(d), t: counts[chamber][d].total }));
-  const key = r => sortKey === "d" ? r.d : (r[sortKey] === null ? 2.5 : r[sortKey]);
-  rows.sort((a, b) => (key(a) - key(b)) * sortDir || a.d - b.d);
-  const extra = metric === "total" ? "" : `<th class="n" data-k="v">${metricLabel()}</th>`;
+  const q = document.getElementById("q").value.trim().toLowerCase(), gaps = document.getElementById("gaps").checked;
+  const name = LEVELS[chamber].name;
+  const byName = (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true });
+  const get = COLS.find(c => c[0] === sortKey)[2];
+  const rows = Object.keys(counts[chamber]).filter(d => (!gaps || counts[chamber][d].total === 0) && name(d).toLowerCase().includes(q));
+  rows.sort((a, b) => get ? (low(get(counts[chamber][a])) - low(get(counts[chamber][b]))) * sortDir || byName(a, b) : byName(a, b) * sortDir);
+  document.getElementById("tcount").textContent = rows.length + " shown";
   document.getElementById("tbl").innerHTML =
-    `<tr><th data-k="d">District</th><th class="n" data-k="t">All contacts</th>${extra}</tr>` +
-    rows.map(r => `<tr><td>${chamber === "house" ? "House" : "Senate"} ${r.d}</td><td class="n">${fmt(r.t)}</td>${metric === "total" ? "" : `<td class="n">${fmt(r.v)}</td>`}</tr>`).join("");
+    "<tr>" + COLS.map(c => `<th data-k="${c[0]}"${c[2] ? ' class="n"' : ""}>${c[1]}${c[0] === sortKey ? (sortDir < 0 ? " ↓" : " ↑") : ""}</th>`).join("") + "</tr>" +
+    rows.map(d => "<tr>" + COLS.map(c => c[2] ? `<td class="n">${esc(fmt(c[2](counts[chamber][d])))}</td>` : `<td>${esc(name(d))}</td>`).join("") + "</tr>").join("");
   document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => {
-    const k = th.dataset.k === "t" && metric === "total" ? "v" : th.dataset.k;
+    const k = th.dataset.k;
     sortDir = sortKey === k ? -sortDir : (k === "d" ? 1 : -1); sortKey = k; table();
   });
 }
 function setChamber(c) {
   chamber = c; selected = null; clearDetail();
-  document.getElementById("b-house").setAttribute("aria-pressed", c === "house");
-  document.getElementById("b-senate").setAttribute("aria-pressed", c === "senate");
+  for (const k in LEVELS) document.getElementById("b-" + k).setAttribute("aria-pressed", c === k);
   draw();
 }
 Promise.all([
   fetch("data/counts.json").then(r => r.json()),
   fetch("data/house.geojson").then(r => r.json()),
   fetch("data/senate.geojson").then(r => r.json()),
-]).then(([c, h, s]) => {
-  counts = c; geo.house = h; geo.senate = s;
+  fetch("data/school.geojson").then(r => r.json()),
+]).then(([c, h, s, sc]) => {
+  counts = c; geo.house = h; geo.senate = s; geo.school = sc;
+  sc.features.forEach(f => schoolNames[f.properties.d] = f.properties.n);
   document.getElementById("asof").textContent = "Data as of " + c.generated + ".";
   const sel = document.getElementById("metric");
-  sel.innerHTML = `<option value="total">All contacts</option><optgroup label="By contact type">` +
+  sel.innerHTML = `<option value="total">All contacts</option><optgroup label="By events attended">` +
+    c.events.map(k => `<option value="events:${k}">${k === "0" ? "No events attended" : "Attended " + EVENT_LABEL[k]}</option>`).join("") +
+    `</optgroup><optgroup label="By contact type">` +
     c.ladder.map(k => `<option value="ladder:${k}">${LADDER_LABEL[k]}</option>`).join("") +
-    `</optgroup><optgroup label="By location precision">` +
+    `</optgroup><optgroup label="By how we know the district">` +
     c.precision.map(k => `<option value="precision:${k}">${PREC_LABEL[k]}</option>`).join("") + `</optgroup>`;
-  sel.onchange = () => { metric = sel.value; layer.setStyle(style); legend(); table(); };
-  document.getElementById("b-house").onclick = () => setChamber("house");
-  document.getElementById("b-senate").onclick = () => setChamber("senate");
+  sel.onchange = () => { metric = sel.value; layer.setStyle(style); legend(); };
+  for (const k in LEVELS) document.getElementById("b-" + k).onclick = () => setChamber(k);
+  document.getElementById("q").oninput = document.getElementById("gaps").onchange = table;
   document.querySelectorAll("[data-z]").forEach(b => b.onclick = () => map.fitBounds(VIEWS[b.dataset.z]));
   map.on("click", e => { if (!e.originalEvent.defaultPrevented && e.originalEvent.target.id === "map") { selected = null; layer.eachLayer(x => layer.resetStyle(x)); clearDetail(); } });
   draw();
